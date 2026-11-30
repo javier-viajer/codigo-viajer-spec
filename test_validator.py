@@ -125,8 +125,8 @@ def test_history_does_not_grow_indefinitely():
 def test_evaluate_helical_distance_range():
     """Dh debe estar siempre en [0, 1]."""
     v = CodigoViajerValidator()
-    for _ in range(10):
-        v.validate(make_state())
+    for day in range(10):
+        v.validate(make_state(days=day))
     dh = v.evaluate_helical_distance(make_state())
     assert 0.0 <= dh <= 1.0
 
