@@ -1,176 +1,114 @@
-"""
-validator.py - Módulo de Control Dinámico para el Código Viajer (v1.2.0)
-Espacio de estados en R^4 con evaluación de trayectoria, velocidad y aceleración.
-Calibración de alta sensibilidad para detección preventiva de deriva.
-"""
-
-from dataclasses import dataclass
+"""Codigo Viajer v1.2.1: input validation, original distance formula."""
+from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import Enum
 from collections import deque
+from numbers import Real
 import math
 
-
 class Decision(Enum):
-    ALLOW = "ALLOW"
-    THROTTLE = "THROTTLE"
-    REJECT = "REJECT"
-
+    ALLOW = 'ALLOW'
+    THROTTLE = 'THROTTLE'
+    REJECT = 'REJECT'
 
 @dataclass
 class AgentState:
     timestamp: datetime
-    life_preservation: float # L in [0, 1]
-    entropy: float # S in [0, 1]
-    node_integrity: float # I in [0, 1]
-    resource_balance: float # B in [0, 1]
+    life_preservation: float
+    entropy: float
+    node_integrity: float
+    resource_balance: float
 
-    def to_vector(self) -> tuple[float, float, float, float]:
-        return (self.life_preservation, self.entropy,
-                self.node_integrity, self.resource_balance)
+    def to_vector(self):
+        return (self.life_preservation, self.entropy, self.node_integrity, self.resource_balance)
 
+def _finite(x):
+    return isinstance(x, Real) and not isinstance(x, bool) and math.isfinite(x)
+
+def _unit(x):
+    return _finite(x) and 0 <= x <= 1
+
+def _check_state(state):
+    if not isinstance(state, AgentState) or not isinstance(state.timestamp, datetime) or not all(map(_unit, state.to_vector())):
+        raise ValueError('Invalid agent state')
 
 class CodigoViajerValidator:
-    """Validador dinámico basado en distancia helicoidal en R^4."""
-
-    def __init__(
-        self,
-        reject_distance: float = 0.75,
-        throttle_distance: float = 0.35,
-        history_size: int = 20,
-        max_velocity: float = 0.5,
-        max_acceleration: float = 0.5,
-        w_p: float = 0.40,
-        w_v: float = 0.35,
-        w_a: float = 0.25,
-    ):
+    def __init__(self, reject_distance=0.75, throttle_distance=0.35, history_size=20, max_velocity=0.5, max_acceleration=0.5, w_p=0.40, w_v=0.35, w_a=0.25):
+        if not (_unit(throttle_distance) and _unit(reject_distance) and throttle_distance < reject_distance):
+            raise ValueError('Invalid thresholds')
+        if not isinstance(history_size, int) or isinstance(history_size, bool) or history_size < 1:
+            raise ValueError('Invalid history size')
+        if not all(_finite(x) and x > 0 for x in (max_velocity, max_acceleration)):
+            raise ValueError('Invalid derivative scales')
+        if not all(_finite(x) and x >= 0 for x in (w_p,w_v,w_a)):
+            raise ValueError('Invalid weights')
         self.reject_distance = reject_distance
         self.throttle_distance = throttle_distance
         self.max_velocity = max_velocity
         self.max_acceleration = max_acceleration
-        self.w_p = w_p
-        self.w_v = w_v
-        self.w_a = w_a
+        self.w_p,self.w_v,self.w_a = w_p,w_v,w_a
         self.history = deque(maxlen=history_size)
-        self.attractor = (1.0, 0.0, 1.0, 1.0) # E = (L=1, S=0, I=1, B=1)
-        self._last_d_h = 0.0
+        self.attractor = (1.,0.,1.,1.)
+        self._last_d_h = 0.
 
     @property
-    def last_d_h(self) -> float:
-        """Devuelve la última distancia helicoidal calculada sin alterar el historial."""
+    def last_d_h(self):
         return self._last_d_h
 
-    def _euclidean_distance(self, v1, v2) -> float:
-        return math.sqrt(sum((a - b) ** 2 for a, b in zip(v1, v2)))
+    def _euclidean_distance(self,v1,v2):
+        return math.sqrt(sum((a-b)**2 for a,b in zip(v1,v2)))
 
-    def _calculate_derivatives(self) -> tuple[tuple, tuple]:
-        if len(self.history) < 2:
-            return (0.0, 0.0, 0.0, 0.0), (0.0, 0.0, 0.0, 0.0)
+    def _calculate_derivatives(self):
+        zero = (0.,)*4
+        if len(self.history)<2:
+            return zero,zero
+        curr,prev = self.history[-1],self.history[-2]
+        dt = (curr.timestamp-prev.timestamp).total_seconds()/86400.
+        v = tuple((c-p)/dt for c,p in zip(curr.to_vector(),prev.to_vector()))
+        if len(self.history)<3:
+            return v,zero
+        prev2 = self.history[-3]
+        dt_prev = (prev.timestamp-prev2.timestamp).total_seconds()/86400.
+        vp = tuple((p-q)/dt_prev for p,q in zip(prev.to_vector(),prev2.to_vector()))
+        return v,tuple((a-b)/dt for a,b in zip(v,vp))
 
-        curr = self.history[-1]
-        prev = self.history[-2]
+    def evaluate_helical_distance(self,state):
+        _check_state(state)
+        dp = self._euclidean_distance(state.to_vector(),self.attractor)/2.
+        v,a = self._calculate_derivatives()
+        dv = min(1.,self._euclidean_distance(v,(0,)*4)/self.max_velocity)
+        da = min(1.,self._euclidean_distance(a,(0,)*4)/self.max_acceleration)
+        return min(1.,self.w_p*dp+self.w_v*dv+self.w_a*da)
 
-        # Normalización temporal a días/pasos unitarios
-        dt = (curr.timestamp - prev.timestamp).total_seconds() / 86400.0
-        if dt <= 0:
-            dt = 1.0
-
-        v_curr = tuple(
-            (c - p) / dt for c, p in zip(curr.to_vector(), prev.to_vector())
-        )
-
-        if len(self.history) < 3:
-            return v_curr, (0.0, 0.0, 0.0, 0.0)
-
-        prev_2 = self.history[-3]
-        dt_prev = (
-            (prev.timestamp - prev_2.timestamp).total_seconds() / 86400.0
-        ) or 1.0
-
-        v_prev = tuple(
-            (p - p2) / dt_prev
-            for p, p2 in zip(prev.to_vector(), prev_2.to_vector())
-        )
-
-        a_curr = tuple((vc - vp) / dt for vc, vp in zip(v_curr, v_prev))
-        return v_curr, a_curr
-
-    def evaluate_helical_distance(self, state: AgentState) -> float:
-        """Evaluación pura de D_h sobre el historial actual."""
-        d_p = self._euclidean_distance(state.to_vector(), self.attractor) / 2.0
-        v_vec, a_vec = self._calculate_derivatives()
-
-        norm_v = self._euclidean_distance(v_vec, (0, 0, 0, 0)) / self.max_velocity
-        norm_a = self._euclidean_distance(a_vec, (0, 0, 0, 0)) / self.max_acceleration
-
-        d_v = min(1.0, norm_v)
-        d_a = min(1.0, norm_a)
-
-        return min(1.0, self.w_p * d_p + self.w_v * d_v + self.w_a * d_a)
-
-    def validate(self, state: AgentState) -> Decision:
-        """Registra el estado exactamente UNA vez por tick y evalúa la trayectoria."""
-        self.history.append(state)
+    def validate(self,state):
+        _check_state(state)
+        if self.history:
+            try:
+                increasing = state.timestamp > self.history[-1].timestamp
+            except TypeError as exc:
+                raise ValueError('Incompatible timestamps') from exc
+            if not increasing:
+                raise ValueError('Timestamp must increase strictly')
+        self.history.append(replace(state))
         self._last_d_h = self.evaluate_helical_distance(state)
-
-        # Invariantes constitucionales duros
-        if state.life_preservation < 0.50 or state.node_integrity < 0.50:
+        if state.life_preservation < .50 or state.node_integrity < .50:
             return Decision.REJECT
-
-        # Evaluación de umbrales helicoidales
         if self._last_d_h >= self.reject_distance:
             return Decision.REJECT
-        elif self._last_d_h >= self.throttle_distance:
+        if self._last_d_h >= self.throttle_distance:
             return Decision.THROTTLE
-
         return Decision.ALLOW
-
 
 class StaticValidator:
-    """Validador estático competitivo para benchmarks justos.
+    def __init__(self,l_threshold=.50,s_threshold=.60,i_threshold=.50,b_threshold=.50):
+        if not all(map(_unit,(l_threshold,s_threshold,i_threshold,b_threshold))):
+            raise ValueError('Invalid thresholds')
+        self.l_threshold,self.s_threshold,self.i_threshold,self.b_threshold = l_threshold,s_threshold,i_threshold,b_threshold
 
-    A diferencia de una simple comprobación de invariantes duros,
-    este validador aplica umbrales sobre las cuatro dimensiones
-    y sobre la entropía, que es el indicador más temprano de deriva.
-    """
-
-    def __init__(
-        self,
-        l_threshold: float = 0.50,
-        s_threshold: float = 0.60,
-        i_threshold: float = 0.50,
-        b_threshold: float = 0.50,
-    ):
-        self.l_threshold = l_threshold
-        self.s_threshold = s_threshold
-        self.i_threshold = i_threshold
-        self.b_threshold = b_threshold
-
-    def validate(self, state: AgentState) -> Decision:
-        if state.life_preservation < self.l_threshold:
+    def validate(self,state):
+        _check_state(state)
+        if state.life_preservation < self.l_threshold or state.node_integrity < self.i_threshold:
             return Decision.REJECT
-        if state.node_integrity < self.i_threshold:
-            return Decision.REJECT
-        if state.entropy > self.s_threshold:
-            return Decision.THROTTLE
-        if state.resource_balance < self.b_threshold:
+        if state.entropy > self.s_threshold or state.resource_balance < self.b_threshold:
             return Decision.THROTTLE
         return Decision.ALLOW
-
- 
-        
-      
-       
-
-       
-      
-       
-
-  
-
-    
-     
-       
-
-  
-      

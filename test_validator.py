@@ -55,7 +55,7 @@ def test_exactly_at_05_boundary_is_not_rejected():
     # L == 0.50 no dispara el invariante (es estrictamente < 0.50)
     assert v.validate(make_state(L=0.50)) != Decision.REJECT
     # I == 0.50 tampoco dispara
-    assert v.validate(make_state(I=0.50)) != Decision.REJECT
+    assert v.validate(make_state(I=0.50, days=1)) != Decision.REJECT
 
 
 def test_rapid_entropy_spike_triggers_throttle():
