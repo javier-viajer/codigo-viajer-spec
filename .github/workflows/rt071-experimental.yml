@@ -153,21 +153,12 @@ jobs:
 
           sensitivity = data["sensitivity"]
 
-          assert sensitivity[
-              "weight_configurations"
-          ] == 231
-
-          assert sensitivity[
-              "threshold_configurations"
-          ] == 42
-
-          assert sensitivity[
-              "history_configurations"
-          ] == 7
-
-          assert sensitivity[
-              "iterations_per_configuration"
-          ] == 400
+           assert sensitivity["weight_configurations"] == 231
+          assert sensitivity["threshold_configurations"] == 42
+          assert sensitivity["threshold_configurations_with_pairs"] == 30
+          assert sensitivity["threshold_configurations_without_pairs"] == 12
+          assert sensitivity["history_configurations"] == 7
+          assert sensitivity["iterations_per_configuration"] == 400
 
           assert data["source_integrity"][
               "status"
