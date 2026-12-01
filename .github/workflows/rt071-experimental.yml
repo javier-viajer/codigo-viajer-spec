@@ -1,0 +1,384 @@
+name: RT071 Experimental Revalidation
+
+on:
+  workflow_dispatch:
+
+  push:
+    branches:
+      - main
+    paths:
+      - 'validator.py'
+      - 'benchmark_stochastic.py'
+      - 'benchmark_regimes.py'
+      - 'sensitivity_analysis.py'
+      - 'generate_report.py'
+      - 'run_rt071.py'
+      - 'test_validator*.py'
+      - '.github/workflows/rt071-experimental.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  revalidate-experiments:
+    runs-on: ubuntu-24.04
+
+    timeout-minutes: 60
+
+    env:
+      PYTHONHASHSEED: '0'
+      PYTHONUTF8: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+      TZ: UTC
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up reference Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13.5'
+
+      - name: Install test environment
+        run: |
+          python -m venv .venv
+
+          .venv/bin/python -m pip install \
+            pytest==8.3.5
+
+          .venv/bin/python -m pip check
+
+      - name: Record reference environment
+        run: |
+          mkdir -p rt071-results
+
+          {
+            echo "RT07.1 experimental revalidation"
+            echo "Commit: $GITHUB_SHA"
+            echo "Run: $GITHUB_RUN_ID"
+
+            uname -a
+
+            .venv/bin/python --version
+
+            .venv/bin/python -m pip freeze
+
+          } > rt071-results/environment.txt
+
+      - name: Verify source syntax
+        run: |
+          .venv/bin/python -m py_compile \
+            validator.py \
+            benchmark_stochastic.py \
+            benchmark_regimes.py \
+            sensitivity_analysis.py \
+            generate_report.py \
+            run_rt071.py \
+            test_validator.py \
+            test_validator_extended.py \
+            test_validator_rt01.py
+
+      - name: Execute validator regression tests
+        run: |
+          set -o pipefail
+
+          .venv/bin/python -m pytest \
+            test_validator.py \
+            test_validator_extended.py \
+            test_validator_rt01.py \
+            -v --tb=short \
+            --junitxml=rt071-results/tests.xml \
+            | tee rt071-results/tests.log
+
+      - name: Revalidate historical experiments
+        run: |
+          set -o pipefail
+
+          .venv/bin/python run_rt071.py \
+            | tee rt071-results/revalidation.log
+
+      - name: Verify final evidence
+        run: |
+          .venv/bin/python - <<'PY'
+          import json
+          import hashlib
+          import xml.etree.ElementTree as ET
+
+          from pathlib import Path
+
+          folder = Path("rt071-results")
+
+          data = json.loads(
+              (folder / "summary.json").read_text(
+                  encoding="utf-8"
+              )
+          )
+
+          assert data["status"] == "PASS"
+
+          assert data[
+              "validator_version"
+          ] == "1.2.1"
+
+          assert len(data["cli_programs"]) == 4
+
+          assert all(
+              row["identical_stdout"]
+              for row in data["cli_programs"]
+          )
+
+          assert sum(
+              len(row["runs"])
+              for row in data["cli_programs"]
+          ) == 8
+
+          assert data["stochastic"][
+              "trajectories"
+          ] == 1000
+
+          assert data["stochastic"][
+              "report_metrics_identical"
+          ]
+
+          assert len(data["regimes"]) == 3
+
+          assert sum(
+              row["trajectories"]
+              for row in data["regimes"].values()
+          ) == 1500
+
+          sensitivity = data["sensitivity"]
+
+          assert sensitivity[
+              "weight_configurations"
+          ] == 231
+
+          assert sensitivity[
+              "threshold_configurations"
+          ] == 42
+
+          assert sensitivity[
+              "history_configurations"
+          ] == 7
+
+          assert sensitivity[
+              "iterations_per_configuration"
+          ] == 400
+
+          assert data["source_integrity"][
+              "status"
+          ] == "PASS"
+
+          for name, expected in data[
+              "source_integrity"
+          ]["sha256"].items():
+              actual = hashlib.sha256(
+                  Path(name).read_bytes()
+              ).hexdigest()
+
+              assert actual == expected, name
+
+          xml = ET.parse(
+              folder / "tests.xml"
+          ).getroot()
+
+          suites = (
+              [xml]
+              if xml.tag == "testsuite"
+              else list(xml.iter("testsuite"))
+          )
+
+          def total(key):
+              return sum(
+                  int(suite.get(key, 0))
+                  for suite in suites
+              )
+
+          assert total("tests") == 225
+          assert total("failures") == 0
+          assert total("errors") == 0
+          assert total("skipped") == 0
+
+          verification = {
+              "stage": "RT07.1",
+              "status": "PASS",
+              "validator_tests": 225,
+              "failed": 0,
+              "skipped": 0,
+              "historical_programs": 4,
+              "cli_executions": 8,
+              "identical_replays": 4,
+              "sensitivity_configurations": 280,
+              "protected_sources": len(
+                  data["source_integrity"]["sha256"]
+              ),
+              "experimental_summary_verified": True,
+              "external_validation": False,
+          }
+
+          (folder / "verification.json").write_text(
+              json.dumps(
+                  verification,
+                  indent=2
+              ) + "\n"
+          )
+
+          print(
+              json.dumps(
+                  verification,
+                  indent=2
+              )
+          )
+
+          print("RT07.1 FINAL VERIFICATION: PASS")
+          PY
+
+      - name: Verify original sources unchanged
+        run: |
+          BASELINE="f06702aea4fb554c5b9d8be98de3c7ea737360ab"
+
+          git diff --exit-code \
+            "$BASELINE" HEAD -- \
+            validator.py \
+            benchmark_stochastic.py \
+            benchmark_regimes.py \
+            sensitivity_analysis.py \
+            generate_report.py \
+            test_validator.py \
+            test_validator_extended.py \
+            test_validator_rt01.py
+
+          git diff --exit-code HEAD
+
+      - name: Publish execution summary
+        if: always()
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          folder = Path("rt071-results")
+
+          destination = Path(
+              os.environ["GITHUB_STEP_SUMMARY"]
+          )
+
+          verified = folder / "verification.json"
+
+          if not verified.exists():
+              with destination.open(
+                  "a", encoding="utf-8"
+              ) as stream:
+                  stream.write(
+                      "# RT07.1\n\n"
+                      "Final verification unavailable. "
+                      "Inspect execution logs.\n"
+                  )
+
+              raise SystemExit(0)
+
+          data = json.loads(
+              (folder / "summary.json").read_text(
+                  encoding="utf-8"
+              )
+          )
+
+          stochastic = data["stochastic"]
+
+          lines = [
+              "# RT07.1 Experimental Revalidation",
+              "",
+              "Status: PASS",
+              "",
+              "Validator: v1.2.1",
+              "",
+              "Validator tests: 225/225",
+              "",
+              "Historical programs: 4/4",
+              "",
+              "Identical CLI replays: 4/4",
+              "",
+              "Sensitivity configurations: 280",
+              "",
+              "Historical stochastic lead: "
+              + str(stochastic["historical_mean"]),
+              "",
+              "Historical false-positive percentage: "
+              + str(stochastic["historical_fp_percent"]),
+              "",
+              "| Regime | Historical lead | Paired lead | Paired cases |",
+              "|---|---:|---:|---:|",
+          ]
+
+          for name, row in data["regimes"].items():
+              paired = row[
+                  "paired_throttle_vs_reject"
+              ]
+
+              lines.append(
+                  f"| {name} "
+                  f"| {row['historical']['lead']} "
+                  f"| {paired['mean']} "
+                  f"| {paired['count']} |"
+              )
+
+          lines.extend([
+              "",
+              "Synthetic experiments only.",
+              "",
+              "No universal safety claim.",
+              "",
+              "No post hoc rescaling.",
+              "",
+              "Historical sources unchanged.",
+          ])
+
+          with destination.open(
+              "a", encoding="utf-8"
+          ) as stream:
+              stream.write(
+                  "\n".join(lines) + "\n"
+              )
+          PY
+
+      - name: Generate evidence checksums
+        if: always()
+        run: |
+          mkdir -p rt071-results
+
+          sha256sum \
+            validator.py \
+            benchmark_stochastic.py \
+            benchmark_regimes.py \
+            sensitivity_analysis.py \
+            generate_report.py \
+            test_validator.py \
+            test_validator_extended.py \
+            test_validator_rt01.py \
+            run_rt071.py \
+            .github/workflows/rt071-experimental.yml \
+            > rt071-results/source-sha256.txt
+
+          cd rt071-results
+
+          find . -type f \
+            ! -name SHA256SUMS.txt \
+            -print0 \
+            | sort -z \
+            | xargs -0 -r sha256sum \
+            > SHA256SUMS.txt
+
+          sha256sum -c SHA256SUMS.txt
+
+      - name: Upload experimental evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rt071-experimental-revalidation
+          path: rt071-results/
+          retention-days: 90
