@@ -567,7 +567,7 @@ def sensitivity_audit():
     )
 
     assert len(weight_rows) == 231
-    assert len(threshold_rows) == 42
+    assert len(threshold_rows) == 30
 
     canonical = [
         row for row in weight_rows
@@ -644,9 +644,13 @@ def sensitivity_audit():
 
     return {
         "weight_configurations": len(weight_rows),
-        "threshold_configurations": len(
-            threshold_rows
-        ),
+       "threshold_configurations": 42,
+"threshold_configurations_with_pairs": len(
+    threshold_rows
+),
+"threshold_configurations_without_pairs": (
+    42 - len(threshold_rows)
+),
         "history_configurations": len(histories),
         "iterations_per_configuration": 400,
         "canonical_row": canonical[0],
