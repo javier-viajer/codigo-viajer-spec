@@ -153,7 +153,7 @@ jobs:
 
           sensitivity = data["sensitivity"]
 
-           assert sensitivity["weight_configurations"] == 231
+          assert sensitivity["weight_configurations"] == 231
           assert sensitivity["threshold_configurations"] == 42
           assert sensitivity["threshold_configurations_with_pairs"] == 30
           assert sensitivity["threshold_configurations_without_pairs"] == 12
